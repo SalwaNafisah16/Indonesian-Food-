@@ -1,4 +1,3 @@
-from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -6,13 +5,22 @@ import seaborn as sns
 import streamlit as st
 from scipy.cluster.hierarchy import dendrogram, linkage
 from sklearn.cluster import AgglomerativeClustering
-from sklearn.decomposition import PCA
 from sklearn.metrics import (
     calinski_harabasz_score,
     davies_bouldin_score,
     silhouette_score,
 )
-from sklearn.preprocessing import StandardScaler
+
+from utils.ui import (
+    FEATURES,
+    PALETTE,
+    configure_plot_style,
+    inject_custom_css,
+    load_dataset,
+    prepare_scaled_data,
+    render_footer,
+    render_hero,
+)
 
 st.set_page_config(
     page_title="HAC (Ward Linkage) — Nutrisi Indonesia",
@@ -20,38 +28,13 @@ st.set_page_config(
     layout="wide",
 )
 
-FEATURES = ["calories", "proteins", "fat", "carbohydrate"]
-sns.set_theme(style="whitegrid")
-
-
-def resolve_data_path() -> Path:
-    relative_path = Path("data/nutrition.csv")
-    if relative_path.exists():
-        return relative_path
-    return Path(__file__).resolve().parent.parent / "data" / "nutrition.csv"
+configure_plot_style()
+inject_custom_css()
 
 
 @st.cache_data
-def load_data() -> pd.DataFrame:
-    df = pd.read_csv(resolve_data_path())
-    for col in FEATURES:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-    return df
-
-
-@st.cache_data
-def preprocess_and_linkage(df: pd.DataFrame):
-    X_raw = df[FEATURES].copy()
-    X_clean = X_raw.fillna(X_raw.median(numeric_only=True))
-    scaler = StandardScaler()
-    X_scaled = scaler.fit_transform(X_clean)
-    X_scaled_df = pd.DataFrame(X_scaled, columns=FEATURES, index=X_clean.index)
-    Z = linkage(X_scaled, method="ward")
-
-    pca = PCA(n_components=2, random_state=42)
-    X_pca = pca.fit_transform(X_scaled)
-    pca_var = pca.explained_variance_ratio_
-    return X_raw, X_clean, X_scaled, X_scaled_df, Z, X_pca, pca_var
+def compute_ward_linkage(X_scaled: np.ndarray) -> np.ndarray:
+    return linkage(X_scaled, method="ward")
 
 
 def get_cut_distance(linkage_matrix: np.ndarray, n_clusters: int) -> float:
@@ -89,8 +72,9 @@ def run_hac(X_scaled: np.ndarray, n_clusters: int):
 
 
 # Muat data & komputasi cached
-df = load_data()
-X_raw, X_clean, X_scaled, X_scaled_df, Z, X_pca, pca_var = preprocess_and_linkage(df)
+df = load_dataset()
+X_raw, X_clean, X_scaled, X_scaled_df, X_pca, pca_var, _, _ = prepare_scaled_data(df)
+Z = compute_ward_linkage(X_scaled)
 metrics_df = evaluate_hac_range(X_scaled)
 
 best_sil_k = int(metrics_df.loc[metrics_df["Silhouette Score"].idxmax(), "Jumlah Cluster"])
@@ -117,19 +101,26 @@ df_cluster["Cluster"] = labels
 cluster_profile = df_cluster.groupby("Cluster")[FEATURES].mean().round(2)
 cluster_profile["Jumlah Data"] = df_cluster["Cluster"].value_counts().sort_index()
 
-# Header
-st.title("🌳 Hierarchical Agglomerative Clustering (HAC — Ward Linkage)")
-st.caption(
-    "Pengelompokan makanan dan minuman Indonesia menggunakan metode Ward linkage "
-    "pada empat fitur nutrisi terstandarisasi."
+# Hero Banner
+render_hero(
+    title="🌳 Hierarchical Agglomerative Clustering (HAC)",
+    subtitle=(
+        "Pengelompokan hierarkis bottom-up dengan metode Ward linkage untuk meminimalkan "
+        "peningkatan variansi di dalam setiap cluster nutrisi makanan Indonesia."
+    ),
+    badges=[
+        f"Target Cluster: {n_clusters}",
+        f"Cut Distance: {cut_distance:.3f}",
+        "Ward Linkage · Truncated Dendrogram (p=30)",
+    ],
 )
 
 m1, m2, m3, m4, m5 = st.columns(5)
 m1.metric("Jumlah Cluster", n_clusters)
 m2.metric("Cut Distance (Ward)", f"{cut_distance:.3f}")
-m3.metric("Silhouette Score", f"{selected_scores['silhouette']:.4f}")
-m4.metric("Davies-Bouldin Index", f"{selected_scores['dbi']:.4f}")
-m5.metric("Calinski-Harabasz Index", f"{selected_scores['chi']:.2f}")
+m3.metric("Silhouette Score ↑", f"{selected_scores['silhouette']:.4f}")
+m4.metric("Davies-Bouldin Index ↓", f"{selected_scores['dbi']:.4f}")
+m5.metric("Calinski-Harabasz Index ↑", f"{selected_scores['chi']:.2f}")
 
 tab_prep, tab_dendro, tab_eval, tab_profile, tab_foods = st.tabs(
     [
@@ -188,19 +179,21 @@ with tab_dendro:
         show_leaf_counts=True,
         leaf_rotation=60,
         leaf_font_size=9,
+        color_threshold=cut_distance,
         ax=ax,
     )
     ax.axhline(
         y=cut_distance,
-        color="red",
+        color="#E11D48",
         linestyle="--",
-        linewidth=2,
+        linewidth=2.2,
         label=f"Cut distance = {cut_distance:.3f} ({n_clusters} cluster)",
     )
     ax.set_title(f"Dendrogram Agglomerative Clustering (Ward) — Target = {n_clusters} Cluster")
     ax.set_xlabel("Cluster / Observasi (angka dalam kurung = jumlah observasi)")
     ax.set_ylabel("Jarak (Ward)")
     ax.legend(loc="upper right")
+    sns.despine(ax=ax)
     plt.tight_layout()
     st.pyplot(fig_den)
     plt.close(fig_den)
@@ -229,18 +222,18 @@ with tab_eval:
 
     fig_ev, axes = plt.subplots(1, 3, figsize=(16, 4.3))
     specs = [
-        ("Silhouette Score", "Semakin tinggi semakin baik"),
-        ("Davies-Bouldin Index", "Semakin rendah semakin baik"),
-        ("Calinski-Harabasz Index", "Semakin tinggi semakin baik"),
+        ("Silhouette Score", "Semakin tinggi semakin baik", PALETTE[0]),
+        ("Davies-Bouldin Index", "Semakin rendah semakin baik", PALETTE[2]),
+        ("Calinski-Harabasz Index", "Semakin tinggi semakin baik", PALETTE[1]),
     ]
-    for ax, (col_name, desc) in zip(axes, specs):
-        ax.plot(metrics_df["Jumlah Cluster"], metrics_df[col_name], marker="o", linewidth=2)
-        ax.axvline(n_clusters, color="red", linestyle="--", alpha=0.8)
+    for ax, (col_name, desc, color) in zip(axes, specs):
+        ax.plot(metrics_df["Jumlah Cluster"], metrics_df[col_name], marker="o", linewidth=2.3, color=color)
+        ax.axvline(n_clusters, color="#E11D48", linestyle="--", alpha=0.8)
         ax.set_title(f"{col_name}\n({desc})")
         ax.set_xlabel("Jumlah Cluster")
         ax.set_ylabel(col_name)
         ax.set_xticks(metrics_df["Jumlah Cluster"])
-        ax.grid(True, alpha=0.35)
+        sns.despine(ax=ax)
     plt.tight_layout()
     st.pyplot(fig_ev)
     plt.close(fig_ev)
@@ -263,15 +256,16 @@ with tab_profile:
             x="PC1",
             y="PC2",
             hue="Cluster",
-            palette="tab10",
-            alpha=0.75,
-            s=36,
+            palette=PALETTE[:n_clusters],
+            alpha=0.78,
+            s=38,
             ax=ax,
         )
         ax.set_title(f"Sebaran Cluster HAC (K={n_clusters}) pada Ruang PCA 2D")
         ax.set_xlabel(f"PC1 ({pca_var[0] * 100:.2f}% variansi)")
         ax.set_ylabel(f"PC2 ({pca_var[1] * 100:.2f}% variansi)")
         ax.legend(title="Cluster")
+        sns.despine(ax=ax)
         plt.tight_layout()
         st.pyplot(fig_pca)
         plt.close(fig_pca)
@@ -279,12 +273,19 @@ with tab_profile:
     with g2:
         st.markdown("**Jumlah Makanan per Cluster**")
         fig_cnt, ax = plt.subplots(figsize=(6, 5))
-        cluster_profile["Jumlah Data"].plot(kind="bar", ax=ax, color="#457b9d")
+        bars = ax.bar(
+            cluster_profile.index.astype(str),
+            cluster_profile["Jumlah Data"].values,
+            color=PALETTE[:n_clusters],
+            width=0.58,
+        )
+        for bar in bars:
+            h = bar.get_height()
+            ax.text(bar.get_x() + bar.get_width() / 2, h + 10, f"{int(h)}", ha="center", va="bottom", fontsize=9, fontweight="bold")
         ax.set_title("Distribusi Anggota Cluster")
         ax.set_xlabel("Cluster")
         ax.set_ylabel("Jumlah Data")
-        ax.set_xticklabels(cluster_profile.index, rotation=0)
-        ax.grid(axis="y", alpha=0.3)
+        sns.despine(ax=ax)
         plt.tight_layout()
         st.pyplot(fig_cnt)
         plt.close(fig_cnt)
@@ -292,7 +293,7 @@ with tab_profile:
     st.markdown("**Perbandingan Rata-Rata Nutrisi Antar Cluster (Z-score Relatif)**")
     profile_z = (cluster_profile[FEATURES] - X_clean[FEATURES].mean()) / X_clean[FEATURES].std(ddof=0)
     fig_hm, ax = plt.subplots(figsize=(9, 4.5))
-    sns.heatmap(profile_z, annot=True, cmap="coolwarm", center=0, fmt=".2f", ax=ax)
+    sns.heatmap(profile_z, annot=True, cmap="RdBu_r", center=0, fmt=".2f", linewidths=0.5, ax=ax)
     ax.set_title("Heatmap Profil Nutrisi HAC (Z-score Relatif)")
     ax.set_xlabel("Fitur Nutrisi")
     ax.set_ylabel("Cluster")
@@ -320,7 +321,10 @@ with tab_foods:
     if selected_cluster == "Semua Cluster" and not search_food:
         for cid in sorted(df_cluster["Cluster"].unique()):
             subset = df_cluster.loc[df_cluster["Cluster"] == cid, ["name"] + FEATURES]
-            with st.expander(f"Cluster {cid} — {len(subset)} makanan (menampilkan {min(len(subset), n_examples)} contoh)", expanded=(cid < 2)):
+            with st.expander(
+                f"Cluster {cid} — {len(subset)} makanan (menampilkan {min(len(subset), n_examples)} contoh)",
+                expanded=(cid < 2),
+            ):
                 st.dataframe(subset.head(int(n_examples)), width="stretch", hide_index=True)
     else:
         filtered = df_cluster[["id", "name"] + FEATURES + ["Cluster"]].copy()
@@ -330,3 +334,5 @@ with tab_foods:
             filtered = filtered[filtered["name"].astype(str).str.contains(search_food, case=False, na=False)]
         st.write(f"Menampilkan **{len(filtered)}** makanan:")
         st.dataframe(filtered, width="stretch", hide_index=True)
+
+render_footer()

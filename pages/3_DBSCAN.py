@@ -1,4 +1,3 @@
-from pathlib import Path
 import time
 import warnings
 
@@ -15,7 +14,18 @@ from sklearn.metrics import (
 )
 from sklearn.model_selection import ParameterGrid, ParameterSampler
 from sklearn.neighbors import NearestNeighbors
-from sklearn.preprocessing import StandardScaler
+
+from utils.ui import (
+    FEATURES,
+    PALETTE,
+    RANDOM_STATE,
+    configure_plot_style,
+    inject_custom_css,
+    load_dataset,
+    prepare_scaled_data,
+    render_footer,
+    render_hero,
+)
 
 try:
     from hdbscan.validity import validity_index
@@ -30,39 +40,14 @@ st.set_page_config(
     layout="wide",
 )
 
-FEATURES = ["calories", "proteins", "fat", "carbohydrate"]
+configure_plot_style()
+inject_custom_css()
+
 PARAM_SPACE = {
     "eps": [0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.50],
     "min_samples": [4, 5, 6],
 }
 N_ITER_RANDOM = 8
-RANDOM_STATE = 42
-sns.set_theme(style="whitegrid")
-
-
-def resolve_data_path() -> Path:
-    relative_path = Path("data/nutrition.csv")
-    if relative_path.exists():
-        return relative_path
-    return Path(__file__).resolve().parent.parent / "data" / "nutrition.csv"
-
-
-@st.cache_data
-def load_data() -> pd.DataFrame:
-    df = pd.read_csv(resolve_data_path())
-    for col in FEATURES:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-    return df
-
-
-@st.cache_data
-def preprocess_and_scale(df: pd.DataFrame):
-    X = df[FEATURES].copy()
-    X_clean = X.fillna(X.median(numeric_only=True))
-    scaler = StandardScaler()
-    X_scaled = scaler.fit_transform(X_clean)
-    X_scaled_df = pd.DataFrame(X_scaled, columns=FEATURES, index=X_clean.index)
-    return X_clean, X_scaled, X_scaled_df
 
 
 @st.cache_data
@@ -127,7 +112,6 @@ def run_dbscan_cached(X_scaled: np.ndarray, eps: float, min_samples: int):
 
 @st.cache_data
 def run_hpo_experiments(X_scaled: np.ndarray, has_hdbscan_flag: bool):
-    # Manual tuning (nested loop seperti di notebook)
     manual_rows = []
     start_manual = time.perf_counter()
     for eps in PARAM_SPACE["eps"]:
@@ -137,7 +121,6 @@ def run_hpo_experiments(X_scaled: np.ndarray, has_hdbscan_flag: bool):
     manual_time = time.perf_counter() - start_manual
     manual_df = pd.DataFrame(manual_rows)
 
-    # Grid Search menggunakan ParameterGrid
     grid_rows = []
     start_grid = time.perf_counter()
     for params in ParameterGrid(PARAM_SPACE):
@@ -150,7 +133,6 @@ def run_hpo_experiments(X_scaled: np.ndarray, has_hdbscan_flag: bool):
     grid_time = time.perf_counter() - start_grid
     grid_df = pd.DataFrame(grid_rows)
 
-    # Random Search menggunakan ParameterSampler
     random_combos = list(
         ParameterSampler(
             PARAM_SPACE,
@@ -196,8 +178,8 @@ def fmt_metric(val: float, decimals: int = 3) -> str:
 
 
 # Load data & jalankan HPO cached
-df = load_data()
-X_clean, X_scaled, X_scaled_df = preprocess_and_scale(df)
+df = load_dataset()
+_, X_clean, X_scaled, X_scaled_df, _, _, _, _ = prepare_scaled_data(df)
 hpo = run_hpo_experiments(X_scaled, HAS_HDBSCAN)
 
 rank_col = hpo["rank_col"]
@@ -230,10 +212,8 @@ final_source = st.sidebar.radio(
     index=0,
 )
 
-# Jalankan DBSCAN untuk parameter slider
 slider_labels, slider_metrics = run_dbscan_cached(X_scaled, eps_slider, min_samples_slider)
 
-# Tentukan parameter final
 if final_source == "Best Grid Search (HPO)":
     final_eps = float(best_grid["eps"])
     final_ms = int(best_grid["min_samples"])
@@ -243,21 +223,27 @@ else:
 
 final_labels, final_metrics = run_dbscan_cached(X_scaled, final_eps, final_ms)
 
-# Header
-st.title("🔍 DBSCAN Clustering + Hyperparameter Optimization (HPO)")
-st.caption(
-    "Density-Based Spatial Clustering of Applications with Noise pada empat fitur nutrisi terstandarisasi. "
-    "Silhouette, DBI, dan CHI dihitung tanpa noise (`-1`), sedangkan DBCV dihitung dengan seluruh label termasuk noise."
+# Hero Banner
+render_hero(
+    title="🔍 DBSCAN Clustering + Hyperparameter Optimization",
+    subtitle=(
+        "Clustering berbasis kepadatan yang secara otomatis menemukan jumlah cluster dan memisahkan "
+        "data pencilan sebagai Noise (-1), dilengkapi Manual Tuning, Grid Search, dan Random Search."
+    ),
+    badges=[
+        f"Slider: eps={eps_slider:.2f}, min_samples={min_samples_slider}",
+        f"Best Grid HPO: eps={best_grid['eps']:.2f}, min={int(best_grid['min_samples'])}",
+        f"Objective HPO: {rank_col}",
+    ],
 )
 
 if not HAS_HDBSCAN:
     st.warning(
         "Pustaka `hdbscan` belum terpasang pada lingkungan Python ini sehingga metrik **DBCV** tidak dapat dihitung "
         "(peringkat HPO sementara menggunakan **Silhouette Score**). Pada Streamlit Community Cloud (Linux), "
-        "`hdbscan` akan terpasang otomatis dari `requirements.txt` untuk menghitung DBCV."
+        "`hdbscan` terpasang otomatis dari `requirements.txt` untuk menghitung DBCV."
     )
 
-# KPI ringkas dari parameter slider interaktif
 st.markdown(f"**Ringkasan Hasil Slider Interaktif (`eps={eps_slider:.2f}`, `min_samples={min_samples_slider}`):**")
 s1, s2, s3, s4, s5, s6, s7 = st.columns(7)
 s1.metric("Cluster", slider_metrics["Jumlah Cluster"])
@@ -292,11 +278,11 @@ with tab_prep:
     with p2:
         st.markdown("**Sebaran Data Sebelum Clustering (`calories` vs `proteins`)**")
         fig_raw, ax = plt.subplots(figsize=(7, 5))
-        ax.scatter(X_clean["calories"], X_clean["proteins"], alpha=0.65, s=28)
+        ax.scatter(X_clean["calories"], X_clean["proteins"], alpha=0.65, s=30, color=PALETTE[0])
         ax.set_xlabel("calories")
         ax.set_ylabel("proteins")
         ax.set_title("Data Makanan Sebelum Clustering")
-        ax.grid(alpha=0.25)
+        sns.despine(ax=ax)
         plt.tight_layout()
         st.pyplot(fig_raw)
         plt.close(fig_raw)
@@ -315,25 +301,26 @@ with tab_kdist:
     kd1, kd2 = st.columns(2)
     with kd1:
         fig_kd, ax = plt.subplots(figsize=(7.5, 4.8))
-        ax.plot(k_distances, linewidth=2, label=f"Jarak ke tetangga ke-{min_samples_slider}")
+        ax.plot(k_distances, linewidth=2.2, color=PALETTE[1], label=f"Jarak ke tetangga ke-{min_samples_slider}")
         ax.axhline(
             y=eps_slider,
-            color="red",
+            color="#E11D48",
             linestyle="--",
+            linewidth=1.8,
             label=f"eps slider = {eps_slider:.2f}",
         )
         ax.set_xlabel("Data yang Diurutkan")
         ax.set_ylabel(f"Jarak ke Tetangga ke-{min_samples_slider}")
         ax.set_title("K-Distance Plot untuk Menentukan Kandidat eps")
         ax.legend()
-        ax.grid(alpha=0.3)
+        sns.despine(ax=ax)
         plt.tight_layout()
         st.pyplot(fig_kd)
         plt.close(fig_kd)
 
     with kd2:
         fig_sl, ax = plt.subplots(figsize=(7.5, 4.8))
-        for lbl in np.unique(slider_labels):
+        for idx, lbl in enumerate(np.unique(slider_labels)):
             mask = slider_labels == lbl
             if lbl == -1:
                 ax.scatter(
@@ -341,16 +328,17 @@ with tab_kdist:
                     X_scaled[mask, 1],
                     marker="x",
                     s=45,
-                    color="black",
-                    alpha=0.65,
+                    color="#0F172A",
+                    alpha=0.6,
                     label="Noise (-1)",
                 )
             else:
                 ax.scatter(
                     X_scaled[mask, 0],
                     X_scaled[mask, 1],
-                    s=32,
-                    alpha=0.75,
+                    s=34,
+                    alpha=0.8,
+                    color=PALETTE[int(lbl) % len(PALETTE)],
                     label=f"Cluster {lbl}",
                 )
         ax.set_xlabel("calories (scaled)")
@@ -361,7 +349,7 @@ with tab_kdist:
         )
         if len(np.unique(slider_labels)) <= 12:
             ax.legend(fontsize=8, ncol=2)
-        ax.grid(alpha=0.25)
+        sns.despine(ax=ax)
         plt.tight_layout()
         st.pyplot(fig_sl)
         plt.close(fig_sl)
@@ -372,11 +360,11 @@ with tab_kdist:
     fig_eps, axes = plt.subplots(1, 3, figsize=(16, 4.5))
     for ax, eps_val in zip(axes, eps_candidates):
         lbls, met = run_dbscan_cached(X_scaled, eps_val, min_samples_slider)
-        ax.scatter(X_scaled[:, 0], X_scaled[:, 1], c=lbls, cmap="tab20", s=26, alpha=0.8)
+        ax.scatter(X_scaled[:, 0], X_scaled[:, 1], c=lbls, cmap="tab20", s=26, alpha=0.82)
         ax.set_title(f"eps={eps_val}\nCluster={met['Jumlah Cluster']}, Noise={met['Jumlah Noise']}")
         ax.set_xlabel("calories (scaled)")
         ax.set_ylabel("proteins (scaled)")
-        ax.grid(alpha=0.2)
+        sns.despine(ax=ax)
     plt.tight_layout()
     st.pyplot(fig_eps)
     plt.close(fig_eps)
@@ -449,14 +437,14 @@ with tab_hpo:
     fig_m, axes = plt.subplots(2, 3, figsize=(16, 8.5))
     axes_flat = axes.flatten()
     for ax, (col_name, title) in zip(axes_flat, plot_metrics):
-        for ms in PARAM_SPACE["min_samples"]:
+        for idx, ms in enumerate(PARAM_SPACE["min_samples"]):
             sub = manual_df[manual_df["min_samples"] == ms]
-            ax.plot(sub["eps"], sub[col_name], marker="o", label=f"min_samples={ms}")
+            ax.plot(sub["eps"], sub[col_name], marker="o", linewidth=2, color=PALETTE[idx], label=f"min_samples={ms}")
         ax.set_xlabel("eps")
         ax.set_ylabel(col_name)
         ax.set_title(title)
-        ax.legend(fontsize=8)
-        ax.grid(alpha=0.3)
+        ax.legend(fontsize=8.5)
+        sns.despine(ax=ax)
     axes_flat[-1].axis("off")
     plt.tight_layout()
     st.pyplot(fig_m)
@@ -474,11 +462,11 @@ with tab_hpo:
                 "eps=" + grid_valid["eps"].astype(str) + ", min=" + grid_valid["min_samples"].astype(int).astype(str)
             )
             fig_gbar, ax = plt.subplots(figsize=(8, 6))
-            ax.barh(grid_valid["Kombinasi"][::-1], grid_valid[rank_col][::-1], color="#1f77b4")
+            ax.barh(grid_valid["Kombinasi"][::-1], grid_valid[rank_col][::-1], color=PALETTE[0])
             ax.set_xlabel(rank_col)
             ax.set_ylabel("Kombinasi Hyperparameter")
             ax.set_title(f"Hasil Grid Search DBSCAN — Objective: {rank_col}")
-            ax.grid(axis="x", alpha=0.3)
+            sns.despine(ax=ax)
             plt.tight_layout()
             st.pyplot(fig_gbar)
             plt.close(fig_gbar)
@@ -514,16 +502,17 @@ with tab_final:
                 X_scaled[mask, 1],
                 marker="x",
                 s=55,
-                color="black",
-                alpha=0.7,
+                color="#0F172A",
+                alpha=0.72,
                 label="Noise (-1)",
             )
         else:
             ax.scatter(
                 X_scaled[mask, 0],
                 X_scaled[mask, 1],
-                s=45,
-                alpha=0.8,
+                s=46,
+                alpha=0.82,
+                color=PALETTE[int(label) % len(PALETTE)],
                 label=f"Cluster {label}",
             )
     ax.set_xlabel("calories (scaled)")
@@ -531,7 +520,7 @@ with tab_final:
     ax.set_title(f"Hasil Final DBSCAN Makanan (eps={final_eps:.2f}, min_samples={final_ms})")
     if len(unique_labels) <= 15:
         ax.legend(ncol=2, fontsize=9)
-    ax.grid(alpha=0.25)
+    sns.despine(ax=ax)
     plt.tight_layout()
     st.pyplot(fig_fin)
     plt.close(fig_fin)
@@ -565,12 +554,12 @@ with tab_profile:
         st.dataframe(profile_no_noise, width="stretch")
 
         fig_bar, ax = plt.subplots(figsize=(10.5, 5))
-        profile_no_noise[FEATURES].plot(kind="bar", ax=ax)
+        profile_no_noise[FEATURES].plot(kind="bar", ax=ax, color=PALETTE[:4])
         ax.set_xlabel("Cluster (Tanpa Noise)")
         ax.set_ylabel("Rata-rata Nilai Nutrisi")
         ax.set_title("Profil Rata-Rata Nutrisi Setiap Cluster (Tanpa Noise)")
         ax.set_xticklabels(profile_no_noise.index, rotation=0)
-        ax.grid(axis="y", alpha=0.3)
+        sns.despine(ax=ax)
         plt.tight_layout()
         st.pyplot(fig_bar)
         plt.close(fig_bar)
@@ -599,3 +588,5 @@ with tab_profile:
 
     st.write(f"Menampilkan **{len(shown)}** data:")
     st.dataframe(shown, width="stretch", hide_index=True)
+
+render_footer()

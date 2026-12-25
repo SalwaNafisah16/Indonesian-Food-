@@ -1,17 +1,26 @@
-from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import seaborn as sns
 import streamlit as st
 from sklearn.cluster import KMeans
-from sklearn.decomposition import PCA
 from sklearn.metrics import (
     calinski_harabasz_score,
     davies_bouldin_score,
     silhouette_score,
 )
-from sklearn.preprocessing import StandardScaler
+
+from utils.ui import (
+    FEATURES,
+    PALETTE,
+    RANDOM_STATE,
+    configure_plot_style,
+    inject_custom_css,
+    load_dataset,
+    prepare_scaled_data,
+    render_footer,
+    render_hero,
+)
 
 st.set_page_config(
     page_title="K-Means Clustering — Nutrisi Indonesia",
@@ -19,38 +28,8 @@ st.set_page_config(
     layout="wide",
 )
 
-FEATURES = ["calories", "proteins", "fat", "carbohydrate"]
-RANDOM_STATE = 42
-sns.set_theme(style="whitegrid")
-
-
-def resolve_data_path() -> Path:
-    relative_path = Path("data/nutrition.csv")
-    if relative_path.exists():
-        return relative_path
-    return Path(__file__).resolve().parent.parent / "data" / "nutrition.csv"
-
-
-@st.cache_data
-def load_data() -> pd.DataFrame:
-    df = pd.read_csv(resolve_data_path())
-    for col in FEATURES:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-    return df
-
-
-@st.cache_data
-def preprocess_and_scale(df: pd.DataFrame):
-    X_raw = df[FEATURES].copy()
-    X_clean = X_raw.fillna(X_raw.median())
-    scaler = StandardScaler()
-    X_scaled = scaler.fit_transform(X_clean)
-    X_scaled_df = pd.DataFrame(X_scaled, columns=FEATURES, index=X_clean.index)
-
-    pca = PCA(n_components=2, random_state=RANDOM_STATE)
-    X_pca = pca.fit_transform(X_scaled)
-    pca_var = pca.explained_variance_ratio_
-    return X_raw, X_clean, X_scaled, X_scaled_df, X_pca, pca_var, scaler.mean_, scaler.scale_
+configure_plot_style()
+inject_custom_css()
 
 
 @st.cache_data
@@ -112,8 +91,8 @@ def run_kmeans(X_scaled: np.ndarray, n_clusters: int):
 
 
 # Muat data & komputasi dasar
-df = load_data()
-X_raw, X_clean, X_scaled, X_scaled_df, X_pca, pca_var, scaler_mean, scaler_scale = preprocess_and_scale(df)
+df = load_dataset()
+X_raw, X_clean, X_scaled, X_scaled_df, X_pca, pca_var, scaler_mean, scaler_scale = prepare_scaled_data(df)
 exp_labels = compute_experiments(X_scaled)
 elbow_df, metrics_df = compute_elbow_and_metrics(X_scaled)
 
@@ -138,19 +117,27 @@ results["Cluster"] = final_labels
 cluster_profile = results.groupby("Cluster")[FEATURES].mean()
 cluster_profile["Jumlah Data"] = results.groupby("Cluster").size()
 
-# Header
-st.title("📊 K-Means Clustering — Nutrisi Makanan Indonesia")
-st.caption(
-    "Implementasi K-Means (`init='k-means++'`, `n_init=10`, `random_state=42`) "
-    "menggunakan empat fitur nutrisi terstandarisasi."
+# Hero Banner
+render_hero(
+    title="📊 K-Means Clustering",
+    subtitle=(
+        "Segmentasi makanan & minuman Indonesia berbasis jarak centroid menggunakan "
+        "K-Means++ pada empat fitur nutrisi terstandarisasi."
+    ),
+    badges=[
+        f"K Terpilih: {selected_k}",
+        "init='k-means++' · n_init=10 · random_state=42",
+        "StandardScaler + PCA 2D",
+    ],
 )
 
 # Ringkasan Metrik untuk K Terpilih
-k1, k2, k3, k4 = st.columns(4)
+k1, k2, k3, k4, k5 = st.columns(5)
 k1.metric("Jumlah Cluster (K)", selected_k)
-k2.metric("Silhouette Score", f"{final_scores['silhouette']:.4f}")
-k3.metric("Davies-Bouldin Index", f"{final_scores['dbi']:.4f}")
-k4.metric("Calinski-Harabasz Index", f"{final_scores['chi']:.2f}")
+k2.metric("Inertia (WCSS)", f"{final_scores['inertia']:,.1f}")
+k3.metric("Silhouette Score ↑", f"{final_scores['silhouette']:.4f}")
+k4.metric("Davies-Bouldin Index ↓", f"{final_scores['dbi']:.4f}")
+k5.metric("Calinski-Harabasz Index ↑", f"{final_scores['chi']:.2f}")
 
 tab_eda, tab_exp, tab_eval, tab_final, tab_predict = st.tabs(
     [
@@ -191,11 +178,12 @@ with tab_eda:
     st.markdown("### Distribusi Fitur & Skewness")
     col_hist, col_skew = st.columns([3, 1])
     with col_hist:
-        fig_hist, axes = plt.subplots(2, 2, figsize=(11, 7))
-        for col, ax in zip(FEATURES, axes.flatten()):
-            sns.histplot(X_raw[col].dropna(), kde=True, ax=ax, color="#1f77b4")
+        fig_hist, axes = plt.subplots(2, 2, figsize=(11, 6.8))
+        for idx, (col, ax) in enumerate(zip(FEATURES, axes.flatten())):
+            sns.histplot(X_raw[col].dropna(), kde=True, ax=ax, color=PALETTE[idx], alpha=0.75)
             ax.set_title(f"Distribusi {col}")
             ax.set_xlabel(col)
+            sns.despine(ax=ax)
         plt.tight_layout()
         st.pyplot(fig_hist)
         plt.close(fig_hist)
@@ -209,10 +197,11 @@ with tab_eda:
         )
 
     st.markdown("### Analisis Outlier (Boxplot & IQR)")
-    fig_box, axes = plt.subplots(2, 2, figsize=(12, 6))
-    for col, ax in zip(FEATURES, axes.flatten()):
-        sns.boxplot(x=X_raw[col], ax=ax, color="#ff7f0e")
+    fig_box, axes = plt.subplots(2, 2, figsize=(12, 5.8))
+    for idx, (col, ax) in enumerate(zip(FEATURES, axes.flatten())):
+        sns.boxplot(x=X_raw[col], ax=ax, color=PALETTE[idx], width=0.5)
         ax.set_title(f"Boxplot {col}")
+        sns.despine(ax=ax)
     plt.tight_layout()
     st.pyplot(fig_box)
     plt.close(fig_box)
@@ -268,17 +257,21 @@ with tab_exp:
 
     fig_exp, axes = plt.subplots(1, 3, figsize=(16, 4.8))
     for ax, k in zip(axes, [2, 3, 5]):
-        ax.scatter(
-            X_clean["calories"],
-            X_clean["carbohydrate"],
-            c=exp_labels[k],
-            cmap="viridis",
-            alpha=0.65,
-            s=22,
+        sns.scatterplot(
+            x=X_clean["calories"],
+            y=X_clean["carbohydrate"],
+            hue=exp_labels[k],
+            palette=PALETTE[:k],
+            alpha=0.72,
+            s=28,
+            ax=ax,
+            legend="full",
         )
         ax.set_title(f"K-Means (K={k})")
         ax.set_xlabel("Calories")
         ax.set_ylabel("Carbohydrate")
+        ax.legend(title="Cluster", fontsize=8)
+        sns.despine(ax=ax)
     plt.tight_layout()
     st.pyplot(fig_exp)
     plt.close(fig_exp)
@@ -296,14 +289,14 @@ with tab_exp:
     el1, el2 = st.columns([2, 1])
     with el1:
         fig_elbow, ax = plt.subplots(figsize=(9, 4.8))
-        ax.plot(elbow_df["K"], elbow_df["Inertia"], marker="o", linewidth=2)
-        ax.axvline(selected_k, color="red", linestyle="--", alpha=0.8, label=f"K terpilih = {selected_k}")
+        ax.plot(elbow_df["K"], elbow_df["Inertia"], marker="o", linewidth=2.4, color=PALETTE[0])
+        ax.axvline(selected_k, color="#E11D48", linestyle="--", linewidth=1.8, label=f"K terpilih = {selected_k}")
         ax.set_xticks(list(range(1, 11)))
         ax.set_xlabel("Jumlah Cluster (K)")
         ax.set_ylabel("Inertia (WCSS)")
         ax.set_title("Elbow Method — K-Means Nutrisi")
         ax.legend()
-        ax.grid(True, alpha=0.35)
+        sns.despine(ax=ax)
         plt.tight_layout()
         st.pyplot(fig_elbow)
         plt.close(fig_elbow)
@@ -327,20 +320,20 @@ with tab_eval:
 
     st.dataframe(metrics_df.round(4), width="stretch", hide_index=True)
 
-    fig_met, axes = plt.subplots(1, 3, figsize=(16, 4.2))
+    fig_met, axes = plt.subplots(1, 3, figsize=(16, 4.3))
     metric_specs = [
-        ("Silhouette Score", "Semakin tinggi semakin baik"),
-        ("Davies-Bouldin Index", "Semakin rendah semakin baik"),
-        ("Calinski-Harabasz Index", "Semakin tinggi semakin baik"),
+        ("Silhouette Score", "Semakin tinggi semakin baik", PALETTE[0]),
+        ("Davies-Bouldin Index", "Semakin rendah semakin baik", PALETTE[2]),
+        ("Calinski-Harabasz Index", "Semakin tinggi semakin baik", PALETTE[1]),
     ]
-    for ax, (col_name, subtitle) in zip(axes, metric_specs):
-        ax.plot(metrics_df["K"], metrics_df[col_name], marker="o", linewidth=2)
-        ax.axvline(selected_k, color="red", linestyle="--", alpha=0.75)
+    for ax, (col_name, subtitle, color) in zip(axes, metric_specs):
+        ax.plot(metrics_df["K"], metrics_df[col_name], marker="o", linewidth=2.3, color=color)
+        ax.axvline(selected_k, color="#E11D48", linestyle="--", alpha=0.8)
         ax.set_title(f"{col_name}\n({subtitle})")
         ax.set_xlabel("K")
         ax.set_ylabel(col_name)
         ax.set_xticks(metrics_df["K"])
-        ax.grid(True, alpha=0.35)
+        sns.despine(ax=ax)
     plt.tight_layout()
     st.pyplot(fig_met)
     plt.close(fig_met)
@@ -348,7 +341,7 @@ with tab_eval:
     st.caption(
         "Pada notebook sumber, **K=3** dipilih sebagai pilihan default karena menyeimbangkan "
         "kesederhanaan segmentasi, keterbacaan profil nutrisi, dan menghindari pembentukan cluster yang sangat kecil "
-        "akibat observasi ekstrem. Anda dapat mengubah nilai **K** melalui slider di sidebar untuk mengeksplorasi seluruh rentang K=2..9."
+        "akibat observasi ekstrem. Ubah nilai **K** pada slider di sidebar untuk mengeksplorasi seluruh rentang K=2..9."
     )
 
 # ---------------------------------------------------------
@@ -360,19 +353,20 @@ with tab_final:
     v1, v2 = st.columns(2)
     with v1:
         st.markdown(f"**Scatter Plot 2 Fitur ({scatter_x} vs {scatter_y})**")
-        fig_sc, ax = plt.subplots(figsize=(7.5, 5.5))
+        fig_sc, ax = plt.subplots(figsize=(7.5, 5.4))
         sns.scatterplot(
             data=results,
             x=scatter_x,
             y=scatter_y,
             hue="Cluster",
-            palette="viridis",
-            alpha=0.72,
-            s=38,
+            palette=PALETTE[:selected_k],
+            alpha=0.76,
+            s=40,
             ax=ax,
         )
         ax.set_title(f"K-Means (K={selected_k}): {scatter_x} vs {scatter_y}")
         ax.legend(title="Cluster")
+        sns.despine(ax=ax)
         plt.tight_layout()
         st.pyplot(fig_sc)
         plt.close(fig_sc)
@@ -381,21 +375,22 @@ with tab_final:
         st.markdown("**Visualisasi PCA 2 Dimensi**")
         pca_df = pd.DataFrame(X_pca, columns=["PC1", "PC2"])
         pca_df["Cluster"] = final_labels
-        fig_pca, ax = plt.subplots(figsize=(7.5, 5.5))
+        fig_pca, ax = plt.subplots(figsize=(7.5, 5.4))
         sns.scatterplot(
             data=pca_df,
             x="PC1",
             y="PC2",
             hue="Cluster",
-            palette="viridis",
-            alpha=0.72,
-            s=38,
+            palette=PALETTE[:selected_k],
+            alpha=0.76,
+            s=40,
             ax=ax,
         )
         ax.set_title(f"Visualisasi PCA K-Means (K={selected_k})")
         ax.set_xlabel(f"PC1 ({pca_var[0] * 100:.2f}% variansi)")
         ax.set_ylabel(f"PC2 ({pca_var[1] * 100:.2f}% variansi)")
         ax.legend(title="Cluster")
+        sns.despine(ax=ax)
         plt.tight_layout()
         st.pyplot(fig_pca)
         plt.close(fig_pca)
@@ -419,7 +414,7 @@ with tab_final:
         st.markdown("**Heatmap Profil Nutrisi per Cluster (Z-score Relatif)**")
         profile_z = (cluster_profile[FEATURES] - X_clean[FEATURES].mean()) / X_clean[FEATURES].std(ddof=0)
         fig_hm, ax = plt.subplots(figsize=(8, 4.5))
-        sns.heatmap(profile_z, annot=True, cmap="coolwarm", center=0, fmt=".2f", ax=ax)
+        sns.heatmap(profile_z, annot=True, cmap="RdBu_r", center=0, fmt=".2f", linewidths=0.5, ax=ax)
         ax.set_title("Heatmap Profil Nutrisi (Z-score Relatif)")
         ax.set_xlabel("Fitur Nutrisi")
         ax.set_ylabel("Cluster")
@@ -431,12 +426,14 @@ with tab_final:
         st.markdown("**Jumlah Anggota per Cluster**")
         fig_bar, ax = plt.subplots(figsize=(6, 4.5))
         counts = results["Cluster"].value_counts().sort_index()
-        counts.plot(kind="bar", ax=ax, color="#2a9d8f")
+        bars = ax.bar(counts.index.astype(str), counts.values, color=PALETTE[: len(counts)], width=0.58)
+        for bar in bars:
+            h = bar.get_height()
+            ax.text(bar.get_x() + bar.get_width() / 2, h + 12, f"{int(h)}", ha="center", va="bottom", fontsize=9.5, fontweight="bold")
         ax.set_title("Jumlah Makanan/Minuman per Cluster")
         ax.set_xlabel("Cluster")
         ax.set_ylabel("Jumlah Data")
-        ax.set_xticklabels(counts.index, rotation=0)
-        ax.grid(axis="y", alpha=0.3)
+        sns.despine(ax=ax)
         plt.tight_layout()
         st.pyplot(fig_bar)
         plt.close(fig_bar)
@@ -484,7 +481,5 @@ with tab_predict:
         st.success(f"Makanan/minuman dengan komposisi tersebut diprediksi masuk ke **Cluster {pred_cluster}**.")
         st.markdown("**Profil rata-rata cluster tujuan:**")
         st.dataframe(cluster_profile.loc[[pred_cluster]].round(2), width="stretch")
-        st.caption(
-            "Hasil prediksi merupakan pengelompokan berdasarkan jarak Euclidean ke centroid K-Means, "
-            "bukan penilaian medis atau rekomendasi diet."
-        )
+
+render_footer()

@@ -5,19 +5,25 @@ Aplikasi web interaktif berbasis **Streamlit Multipage** untuk mengelompokkan ma
 1. **K-Means Clustering** (`pages/1_K-Means.py`)
 2. **Hierarchical Agglomerative Clustering / HAC Ward Linkage** (`pages/2_HAC.py`)
 3. **DBSCAN + Hyperparameter Optimization** (`pages/3_DBSCAN.py`)
+4. **Ringkasan & Perbandingan Seluruh Metode** (`pages/4_Ringkasan_Perbandingan.py`)
 
 ## Struktur Proyek
 
 ```text
 Indonesian-Food-Clustering/
-├── app.py                  # Beranda: deskripsi proyek, profil dataset, statistik & navigasi
+├── .streamlit/
+│   └── config.toml                   # Konfigurasi tema tampilan Streamlit
+├── utils/
+│   └── ui.py                         # Komponen UI, tema CSS, & loader data bersama
+├── app.py                            # Beranda: profil dataset, statistik, visualisasi & navigasi
 ├── data/
-│   └── nutrition.csv       # Dataset nutrisi makanan & minuman Indonesia (1.346 data)
+│   └── nutrition.csv                 # Dataset nutrisi makanan & minuman Indonesia (1.346 data)
 ├── pages/
-│   ├── 1_K-Means.py        # Implementasi K-Means Clustering
-│   ├── 2_HAC.py            # Implementasi HAC (Ward Linkage) & Dendrogram Interaktif
-│   └── 3_DBSCAN.py         # Implementasi DBSCAN, K-Distance & HPO (Manual/Grid/Random)
-├── requirements.txt        # Daftar dependensi Python (siap Streamlit Community Cloud)
+│   ├── 1_K-Means.py                  # Implementasi K-Means Clustering
+│   ├── 2_HAC.py                      # Implementasi HAC (Ward Linkage) & Dendrogram Interaktif
+│   ├── 3_DBSCAN.py                   # Implementasi DBSCAN, K-Distance & HPO (Manual/Grid/Random)
+│   └── 4_Ringkasan_Perbandingan.py   # Ringkasan & perbandingan lintas ketiga metode
+├── requirements.txt                  # Daftar dependensi Python (siap Streamlit Community Cloud)
 ├── .gitignore
 └── README.md
 ```
