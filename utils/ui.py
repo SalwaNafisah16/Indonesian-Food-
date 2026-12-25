@@ -1,7 +1,6 @@
 from pathlib import Path
 from typing import Iterable
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import seaborn as sns
@@ -16,7 +15,18 @@ FEATURE_LABELS = {
     "fat": "Lemak (g)",
     "carbohydrate": "Karbohidrat (g)",
 }
-PALETTE = ["#0F766E", "#2563EB", "#D97706", "#7C3AED", "#E11D48", "#059669", "#0891B2", "#EA580C", "#4F46E5"]
+# Palet warna lembut & nyaman di mata (soft muted tones)
+PALETTE = [
+    "#2D6A4F",  # Soft Forest Green
+    "#3B82F6",  # Calm Blue
+    "#D97706",  # Warm Amber
+    "#8B5CF6",  # Soft Violet
+    "#E11D48",  # Muted Rose
+    "#0D9488",  # Soft Teal
+    "#64748B",  # Slate
+    "#EA580C",  # Terracotta
+    "#4F46E5",  # Soft Indigo
+]
 RANDOM_STATE = 42
 
 
@@ -24,18 +34,19 @@ def configure_plot_style() -> None:
     sns.set_theme(
         style="whitegrid",
         rc={
-            "axes.edgecolor": "#CBD5E1",
-            "axes.linewidth": 0.9,
-            "grid.color": "#E2E8F0",
-            "grid.linestyle": "--",
-            "grid.alpha": 0.7,
-            "axes.titleweight": "bold",
-            "axes.titlesize": 12,
-            "axes.labelsize": 10.5,
-            "axes.labelcolor": "#1E293B",
-            "xtick.color": "#334155",
-            "ytick.color": "#334155",
-            "figure.facecolor": "white",
+            "axes.edgecolor": "#E2E8F0",
+            "axes.linewidth": 0.8,
+            "grid.color": "#EDF2F7",
+            "grid.linestyle": "-",
+            "grid.alpha": 0.85,
+            "axes.titleweight": "semibold",
+            "axes.titlesize": 11.5,
+            "axes.titlepad": 10,
+            "axes.labelsize": 10,
+            "axes.labelcolor": "#374151",
+            "xtick.color": "#4B5563",
+            "ytick.color": "#4B5563",
+            "figure.facecolor": "#FFFFFF",
             "axes.facecolor": "#FFFFFF",
         },
     )
@@ -45,139 +56,132 @@ def inject_custom_css() -> None:
     st.markdown(
         """
         <style>
-        /* Layout spacing */
+        /* Ruang bernapas yang lega */
         .block-container {
-            padding-top: 1.6rem;
-            padding-bottom: 2.5rem;
+            padding-top: 2rem;
+            padding-bottom: 3rem;
+            max-width: 1180px;
         }
 
-        /* Hero Banner */
-        .hero-box {
-            background: linear-gradient(135deg, #0F766E 0%, #115E59 50%, #1E3A8A 100%);
-            color: #FFFFFF;
-            padding: 1.75rem 2rem;
-            border-radius: 18px;
-            margin-bottom: 1.4rem;
-            box-shadow: 0 12px 28px -12px rgba(15, 118, 110, 0.45);
+        /* Header lembut & bersih (tidak menyilaukan) */
+        .soft-header {
+            background: #F0F7F4;
+            border: 1px solid #D8ECE3;
+            border-radius: 16px;
+            padding: 1.5rem 1.8rem;
+            margin-bottom: 1.5rem;
         }
-        .hero-box h1 {
-            color: #FFFFFF !important;
-            font-size: 1.95rem !important;
-            font-weight: 800 !important;
+        .soft-header h1 {
+            color: #1B4332 !important;
+            font-size: 1.75rem !important;
+            font-weight: 700 !important;
             margin: 0 0 0.45rem 0 !important;
-            line-height: 1.25 !important;
+            line-height: 1.3 !important;
         }
-        .hero-box p {
-            color: rgba(255, 255, 255, 0.92) !important;
-            font-size: 1rem !important;
-            margin: 0 0 0.9rem 0 !important;
-            line-height: 1.5 !important;
+        .soft-header p {
+            color: #374151 !important;
+            font-size: 0.98rem !important;
+            margin: 0 0 0.85rem 0 !important;
+            line-height: 1.6 !important;
         }
-        .hero-badges {
+        .soft-badges {
             display: flex;
             flex-wrap: wrap;
             gap: 0.45rem;
         }
-        .hero-badge {
-            background: rgba(255, 255, 255, 0.16);
-            border: 1px solid rgba(255, 255, 255, 0.28);
-            color: #FFFFFF;
-            padding: 0.25rem 0.75rem;
+        .soft-badge {
+            background: #FFFFFF;
+            border: 1px solid #CBE4D8;
+            color: #2D6A4F;
+            padding: 0.22rem 0.72rem;
             border-radius: 999px;
-            font-size: 0.82rem;
+            font-size: 0.8rem;
             font-weight: 600;
-            backdrop-filter: blur(4px);
         }
 
-        /* Metric cards */
+        /* Kartu metrik bersih & rapi */
         div[data-testid="stMetric"] {
             background: #FFFFFF;
-            border: 1px solid #E2E8F0;
-            border-radius: 14px;
-            padding: 0.9rem 1.05rem;
-            box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
-            transition: transform 0.15s ease, box-shadow 0.15s ease;
-        }
-        div[data-testid="stMetric"]:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 6px 18px rgba(15, 23, 42, 0.08);
+            border: 1px solid #E5E7EB;
+            border-radius: 12px;
+            padding: 0.95rem 1.1rem;
+            box-shadow: 0 1px 4px rgba(0, 0, 0, 0.03);
         }
         div[data-testid="stMetricLabel"] {
             font-size: 0.84rem !important;
             font-weight: 600 !important;
-            color: #475569 !important;
+            color: #6B7280 !important;
         }
         div[data-testid="stMetricValue"] {
-            font-size: 1.55rem !important;
-            font-weight: 800 !important;
-            color: #0F172A !important;
+            font-size: 1.45rem !important;
+            font-weight: 700 !important;
+            color: #111827 !important;
         }
 
-        /* Method / Summary Cards */
-        .method-card {
+        /* Kartu panduan / menu */
+        .clean-card {
             background: #FFFFFF;
-            border: 1px solid #E2E8F0;
-            border-top: 4px solid #0F766E;
+            border: 1px solid #E5E7EB;
             border-radius: 14px;
-            padding: 1.15rem 1.2rem 0.9rem 1.2rem;
-            margin-bottom: 0.55rem;
-            min-height: 175px;
-            box-shadow: 0 4px 14px rgba(15, 23, 42, 0.04);
+            padding: 1.2rem 1.3rem;
+            margin-bottom: 0.6rem;
+            min-height: 152px;
         }
-        .method-card.indigo { border-top-color: #2563EB; }
-        .method-card.amber { border-top-color: #D97706; }
-        .method-card.violet { border-top-color: #7C3AED; }
-        .method-card h4 {
-            margin: 0 0 0.45rem 0;
-            font-size: 1.08rem;
+        .clean-card h4 {
+            margin: 0 0 0.4rem 0;
+            font-size: 1.05rem;
             font-weight: 700;
-            color: #0F172A;
+            color: #1F2937;
         }
-        .method-card p {
+        .clean-card p {
             margin: 0;
-            font-size: 0.89rem;
-            color: #475569;
-            line-height: 1.5;
+            font-size: 0.9rem;
+            color: #4B5563;
+            line-height: 1.55;
         }
 
-        /* Pill Tabs */
+        /* Kotak penjelasan ramah pengguna */
+        .simple-note {
+            background: #FFFFFF;
+            border: 1px solid #E5E7EB;
+            border-left: 4px solid #2D6A4F;
+            border-radius: 10px;
+            padding: 0.95rem 1.15rem;
+            margin: 0.8rem 0 1.2rem 0;
+            color: #374151;
+            font-size: 0.93rem;
+            line-height: 1.6;
+        }
+
+        /* Tab rapi & tenang */
         .stTabs [data-baseweb="tab-list"] {
-            gap: 0.4rem;
-            background: #EEF2F6;
-            padding: 0.35rem;
-            border-radius: 12px;
+            gap: 0.35rem;
+            background: #F1F5F2;
+            padding: 0.3rem;
+            border-radius: 10px;
         }
         .stTabs [data-baseweb="tab"] {
-            border-radius: 9px;
+            border-radius: 8px;
             padding: 0.45rem 0.95rem;
             font-weight: 600;
-            color: #334155;
+            font-size: 0.9rem;
+            color: #4B5563;
         }
         .stTabs [aria-selected="true"] {
             background: #FFFFFF !important;
-            color: #0F766E !important;
-            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
-        }
-
-        /* Section callout */
-        .insight-banner {
-            background: #F0FDFA;
-            border-left: 4px solid #0F766E;
-            padding: 0.9rem 1.1rem;
-            border-radius: 0 12px 12px 0;
-            color: #134E4A;
-            margin: 0.75rem 0 1rem 0;
-            font-size: 0.93rem;
+            color: #2D6A4F !important;
+            box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
         }
 
         /* Footer */
         .app-footer {
-            margin-top: 2.2rem;
+            margin-top: 2.5rem;
             padding-top: 1rem;
-            border-top: 1px solid #E2E8F0;
-            color: #64748B;
+            border-top: 1px solid #E5E7EB;
+            color: #6B7280;
             font-size: 0.83rem;
             text-align: center;
+            line-height: 1.6;
         }
         </style>
         """,
@@ -186,25 +190,29 @@ def inject_custom_css() -> None:
 
 
 def render_hero(title: str, subtitle: str, badges: Iterable[str] = ()) -> None:
-    badges_html = "".join(f'<span class="hero-badge">{b}</span>' for b in badges)
+    badges_html = "".join(f'<span class="soft-badge">{b}</span>' for b in badges)
     st.markdown(
         f"""
-        <div class="hero-box">
+        <div class="soft-header">
             <h1>{title}</h1>
             <p>{subtitle}</p>
-            <div class="hero-badges">{badges_html}</div>
+            <div class="soft-badges">{badges_html}</div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
 
+def render_note(text: str) -> None:
+    st.markdown(f'<div class="simple-note">{text}</div>', unsafe_allow_html=True)
+
+
 def render_footer() -> None:
     st.markdown(
         """
         <div class="app-footer">
-            Tugas Besar Ilmu Data Lanjut • Clustering Nutrisi Makanan & Minuman Indonesia (K-Means, HAC Ward, DBSCAN + HPO)<br/>
-            Catatan: Pengelompokan merepresentasikan kemiripan profil gizi per 100 gram, bukan penilaian medis atau rekomendasi diet.
+            Aplikasi Pengelompokan Nutrisi Makanan &amp; Minuman Indonesia • Tugas Besar Ilmu Data Lanjut<br/>
+            Pengelompokan ini didasarkan pada kemiripan kandungan gizi per 100 gram, bukan penilaian medis atau saran diet.
         </div>
         """,
         unsafe_allow_html=True,

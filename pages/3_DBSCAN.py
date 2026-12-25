@@ -17,6 +17,7 @@ from sklearn.neighbors import NearestNeighbors
 
 from utils.ui import (
     FEATURES,
+    FEATURE_LABELS,
     PALETTE,
     RANDOM_STATE,
     configure_plot_style,
@@ -25,6 +26,7 @@ from utils.ui import (
     prepare_scaled_data,
     render_footer,
     render_hero,
+    render_note,
 )
 
 try:
@@ -35,7 +37,7 @@ except ImportError:
     HAS_HDBSCAN = False
 
 st.set_page_config(
-    page_title="DBSCAN + HPO — Nutrisi Indonesia",
+    page_title="DBSCAN — Pengelompokan Nutrisi",
     page_icon="🔍",
     layout="wide",
 )
@@ -52,9 +54,8 @@ N_ITER_RANDOM = 8
 
 @st.cache_data
 def compute_k_distances(X_scaled: np.ndarray, min_samples: int) -> np.ndarray:
-    neighbors = NearestNeighbors(n_neighbors=min_samples)
-    neighbors_fit = neighbors.fit(X_scaled)
-    distances, _ = neighbors_fit.kneighbors(X_scaled)
+    neighbors = NearestNeighbors(n_neighbors=min_samples).fit(X_scaled)
+    distances, _ = neighbors.kneighbors(X_scaled)
     return np.sort(distances[:, -1])
 
 
@@ -64,34 +65,21 @@ def evaluate_dbscan_single(X_scaled: np.ndarray, eps: float, min_samples: int):
     n_noise = int(np.sum(labels == -1))
     pct_noise = float(n_noise / len(labels) * 100.0)
 
-    silhouette = np.nan
-    dbi = np.nan
-    chi = np.nan
-    dbcv = np.nan
-
+    silhouette = dbi = chi = dbcv = np.nan
     mask = labels != -1
-    X_non_noise = X_scaled[mask]
-    labels_non_noise = labels[mask]
-
-    if len(np.unique(labels_non_noise)) >= 2:
-        silhouette = float(silhouette_score(X_non_noise, labels_non_noise))
-        dbi = float(davies_bouldin_score(X_non_noise, labels_non_noise))
-        chi = float(calinski_harabasz_score(X_non_noise, labels_non_noise))
-
+    if len(np.unique(labels[mask])) >= 2:
+        silhouette = float(silhouette_score(X_scaled[mask], labels[mask]))
+        dbi = float(davies_bouldin_score(X_scaled[mask], labels[mask]))
+        chi = float(calinski_harabasz_score(X_scaled[mask], labels[mask]))
         if HAS_HDBSCAN:
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore", RuntimeWarning)
-                    dbcv = float(
-                        validity_index(
-                            X_scaled.astype(np.float64),
-                            labels.astype(int),
-                        )
-                    )
+                    dbcv = float(validity_index(X_scaled.astype(np.float64), labels.astype(int)))
             except Exception:
                 dbcv = np.nan
 
-    metrics = {
+    return labels, {
         "eps": float(eps),
         "min_samples": int(min_samples),
         "Jumlah Cluster": int(n_clusters),
@@ -102,7 +90,6 @@ def evaluate_dbscan_single(X_scaled: np.ndarray, eps: float, min_samples: int):
         "CHI": chi,
         "DBCV": dbcv,
     }
-    return labels, metrics
 
 
 @st.cache_data
@@ -113,71 +100,50 @@ def run_dbscan_cached(X_scaled: np.ndarray, eps: float, min_samples: int):
 @st.cache_data
 def run_hpo_experiments(X_scaled: np.ndarray, has_hdbscan_flag: bool):
     manual_rows = []
-    start_manual = time.perf_counter()
+    t0 = time.perf_counter()
     for eps in PARAM_SPACE["eps"]:
         for ms in PARAM_SPACE["min_samples"]:
             _, res = evaluate_dbscan_single(X_scaled, eps=eps, min_samples=ms)
             manual_rows.append(res)
-    manual_time = time.perf_counter() - start_manual
+    manual_time = time.perf_counter() - t0
     manual_df = pd.DataFrame(manual_rows)
 
     grid_rows = []
-    start_grid = time.perf_counter()
-    for params in ParameterGrid(PARAM_SPACE):
-        _, res = evaluate_dbscan_single(
-            X_scaled,
-            eps=params["eps"],
-            min_samples=params["min_samples"],
-        )
+    t0 = time.perf_counter()
+    for p in ParameterGrid(PARAM_SPACE):
+        _, res = evaluate_dbscan_single(X_scaled, eps=p["eps"], min_samples=p["min_samples"])
         grid_rows.append(res)
-    grid_time = time.perf_counter() - start_grid
+    grid_time = time.perf_counter() - t0
     grid_df = pd.DataFrame(grid_rows)
 
-    random_combos = list(
-        ParameterSampler(
-            PARAM_SPACE,
-            n_iter=N_ITER_RANDOM,
-            random_state=RANDOM_STATE,
-        )
-    )
+    random_combos = list(ParameterSampler(PARAM_SPACE, n_iter=N_ITER_RANDOM, random_state=RANDOM_STATE))
     random_rows = []
-    start_random = time.perf_counter()
-    for params in random_combos:
-        _, res = evaluate_dbscan_single(
-            X_scaled,
-            eps=params["eps"],
-            min_samples=params["min_samples"],
-        )
+    t0 = time.perf_counter()
+    for p in random_combos:
+        _, res = evaluate_dbscan_single(X_scaled, eps=p["eps"], min_samples=p["min_samples"])
         random_rows.append(res)
-    random_time = time.perf_counter() - start_random
+    random_time = time.perf_counter() - t0
     random_df = pd.DataFrame(random_rows)
 
     rank_col = "DBCV" if has_hdbscan_flag and grid_df["DBCV"].notna().any() else "Silhouette"
-    manual_ranked = manual_df.sort_values(rank_col, ascending=False, na_position="last").reset_index(drop=True)
-    grid_ranked = grid_df.sort_values(rank_col, ascending=False, na_position="last").reset_index(drop=True)
-    random_ranked = random_df.sort_values(rank_col, ascending=False, na_position="last").reset_index(drop=True)
-
     return {
         "rank_col": rank_col,
         "manual_df": manual_df,
-        "manual_ranked": manual_ranked,
+        "manual_ranked": manual_df.sort_values(rank_col, ascending=False, na_position="last").reset_index(drop=True),
         "manual_time": manual_time,
         "grid_df": grid_df,
-        "grid_ranked": grid_ranked,
+        "grid_ranked": grid_df.sort_values(rank_col, ascending=False, na_position="last").reset_index(drop=True),
         "grid_time": grid_time,
         "random_df": random_df,
-        "random_ranked": random_ranked,
+        "random_ranked": random_df.sort_values(rank_col, ascending=False, na_position="last").reset_index(drop=True),
         "random_time": random_time,
     }
 
 
-def fmt_metric(val: float, decimals: int = 3) -> str:
-    if pd.isna(val):
-        return "N/A"
-    return f"{val:.{decimals}f}"
+def fmt(val: float, dec: int = 3) -> str:
+    return "N/A" if pd.isna(val) else f"{val:.{dec}f}"
 
 
-# Load data & jalankan HPO cached
 df = load_dataset()
 _, X_clean, X_scaled, X_scaled_df, _, _, _, _ = prepare_scaled_data(df)
 hpo = run_hpo_experiments(X_scaled, HAS_HDBSCAN)
@@ -187,406 +153,274 @@ best_manual = hpo["manual_ranked"].dropna(subset=[rank_col]).iloc[0]
 best_grid = hpo["grid_ranked"].dropna(subset=[rank_col]).iloc[0]
 best_random = hpo["random_ranked"].dropna(subset=[rank_col]).iloc[0]
 
-# Sidebar Controls
-st.sidebar.header("⚙️ Pengaturan DBSCAN")
-eps_slider = st.sidebar.slider(
-    "Nilai eps (radius ketetanggaan)",
-    min_value=0.10,
-    max_value=1.00,
-    value=0.30,
-    step=0.05,
-    help="Percobaan awal pada notebook menggunakan eps=0.30.",
-)
-min_samples_slider = st.sidebar.slider(
-    "Nilai min_samples (jumlah titik minimum)",
-    min_value=2,
-    max_value=15,
-    value=5,
-    step=1,
-    help="Percobaan awal pada notebook menggunakan min_samples=5.",
-)
-
-final_source = st.sidebar.radio(
-    "Parameter untuk Tab Hasil Final & Profil:",
-    options=["Best Grid Search (HPO)", "Parameter Slider Interaktif"],
+# Sidebar ramah pengguna
+st.sidebar.header("Pengaturan DBSCAN")
+mode = st.sidebar.radio(
+    "Pilih Parameter yang Ditampilkan:",
+    options=["Hasil Terbaik Otomatis (Grid Search)", "Atur Manual (Slider)"],
     index=0,
 )
 
-slider_labels, slider_metrics = run_dbscan_cached(X_scaled, eps_slider, min_samples_slider)
-
-if final_source == "Best Grid Search (HPO)":
-    final_eps = float(best_grid["eps"])
-    final_ms = int(best_grid["min_samples"])
+if mode == "Hasil Terbaik Otomatis (Grid Search)":
+    active_eps = float(best_grid["eps"])
+    active_ms = int(best_grid["min_samples"])
+    st.sidebar.caption(
+        f"Menggunakan parameter terbaik otomatis: **eps = {active_eps:.2f}** dan **min_samples = {active_ms}**."
+    )
 else:
-    final_eps = float(eps_slider)
-    final_ms = int(min_samples_slider)
+    active_eps = st.sidebar.slider(
+        "Jarak Kedekatan (eps)",
+        min_value=0.10,
+        max_value=1.00,
+        value=0.30,
+        step=0.05,
+        help="Makin besar nilainya, makin mudah makanan bergabung ke satu kelompok.",
+    )
+    active_ms = st.sidebar.slider(
+        "Minimal Tetangga (min_samples)",
+        min_value=2,
+        max_value=15,
+        value=5,
+        step=1,
+        help="Jumlah minimal makanan berdekatan agar bisa membentuk sebuah kelompok.",
+    )
 
-final_labels, final_metrics = run_dbscan_cached(X_scaled, final_eps, final_ms)
+active_labels, active_metrics = run_dbscan_cached(X_scaled, active_eps, active_ms)
 
-# Hero Banner
 render_hero(
-    title="🔍 DBSCAN Clustering + Hyperparameter Optimization",
+    title="🔍 Metode DBSCAN (Berbasis Kepadatan)",
     subtitle=(
-        "Clustering berbasis kepadatan yang secara otomatis menemukan jumlah cluster dan memisahkan "
-        "data pencilan sebagai Noise (-1), dilengkapi Manual Tuning, Grid Search, dan Random Search."
+        "DBSCAN menemukan kelompok makanan secara otomatis tanpa perlu menentukan jumlah kelompok di awal, "
+        "sekaligus menandai makanan yang gizinya sangat berbeda sebagai Makanan Unik / Pencilan (Noise -1)."
     ),
     badges=[
-        f"Slider: eps={eps_slider:.2f}, min_samples={min_samples_slider}",
-        f"Best Grid HPO: eps={best_grid['eps']:.2f}, min={int(best_grid['min_samples'])}",
-        f"Objective HPO: {rank_col}",
+        f"eps = {active_eps:.2f}",
+        f"min_samples = {active_ms}",
+        f"Terbentuk: {active_metrics['Jumlah Cluster']} Kelompok + {active_metrics['Jumlah Noise']} Noise",
     ],
 )
 
 if not HAS_HDBSCAN:
-    st.warning(
-        "Pustaka `hdbscan` belum terpasang pada lingkungan Python ini sehingga metrik **DBCV** tidak dapat dihitung "
-        "(peringkat HPO sementara menggunakan **Silhouette Score**). Pada Streamlit Community Cloud (Linux), "
-        "`hdbscan` terpasang otomatis dari `requirements.txt` untuk menghitung DBCV."
-    )
+    st.warning("Pustaka `hdbscan` belum terpasang di lingkungan ini sehingga nilai DBCV ditampilkan sebagai N/A.")
 
-st.markdown(f"**Ringkasan Hasil Slider Interaktif (`eps={eps_slider:.2f}`, `min_samples={min_samples_slider}`):**")
-s1, s2, s3, s4, s5, s6, s7 = st.columns(7)
-s1.metric("Cluster", slider_metrics["Jumlah Cluster"])
-s2.metric("Noise (-1)", slider_metrics["Jumlah Noise"])
-s3.metric("% Noise", f"{slider_metrics['% Noise']:.2f}%")
-s4.metric("Silhouette ↑", fmt_metric(slider_metrics["Silhouette"]))
-s5.metric("DBI ↓", fmt_metric(slider_metrics["DBI"]))
-s6.metric("CHI ↑", fmt_metric(slider_metrics["CHI"], 1))
-s7.metric("DBCV ↑", fmt_metric(slider_metrics["DBCV"]))
+# 4 KPI Utama (lega & mudah dibaca)
+k1, k2, k3, k4 = st.columns(4)
+k1.metric("Jumlah Kelompok", active_metrics["Jumlah Cluster"])
+k2.metric(
+    "Makanan Unik (Noise -1)",
+    f"{active_metrics['Jumlah Noise']} ({active_metrics['% Noise']:.1f}%)",
+    help="Makanan yang komposisi gizinya jauh dari kerumunan utama.",
+)
+k3.metric(
+    "Kualitas Pemisahan (Silhouette)",
+    fmt(active_metrics["Silhouette"]),
+    help="Dihitung tanpa noise. Makin mendekati 1 makin baik.",
+)
+k4.metric(
+    "Skor Kepadatan (DBCV)",
+    fmt(active_metrics["DBCV"]),
+    help="Mengevaluasi kualitas kepadatan dengan menyertakan noise. Makin tinggi makin baik.",
+)
 
-tab_prep, tab_kdist, tab_hpo, tab_final, tab_profile = st.tabs(
+render_note(
+    "<strong>Ringkasan singkat:</strong> Pada parameter terbaik Grid Search (<code>eps=0.50</code>, <code>min_samples=6</code>), "
+    "DBSCAN menemukan <strong>3 kelompok</strong> (makanan umum, kacang goreng tinggi lemak-protein, dan minyak/lemak murni) "
+    "serta memisahkan sekitar <strong>10% makanan unik sebagai Noise (-1)</strong>."
+)
+
+tab_hasil, tab_daftar, tab_hpo, tab_kdist = st.tabs(
     [
-        "1. Preprocessing & Scaling",
-        "2. K-Distance & Eksplorasi Slider",
-        "3. Evaluasi & HPO (Manual vs Grid vs Random)",
-        "4. Visualisasi Hasil Final",
-        "5. Profil Cluster & Daftar Makanan",
+        "1. Hasil & Profil Kelompok",
+        "2. Daftar Makanan & Noise",
+        "3. Pencarian Parameter (HPO)",
+        "4. K-Distance & Data Awal",
     ]
 )
 
 # ---------------------------------------------------------
-# TAB 1: Preprocessing & StandardScaler
+# TAB 1: Hasil & Profil Kelompok
 # ---------------------------------------------------------
-with tab_prep:
-    st.subheader("Pemilihan Fitur & StandardScaler")
-    p1, p2 = st.columns(2)
-    with p1:
-        st.markdown("**Statistik Deskriptif Fitur Nutrisi**")
-        st.dataframe(X_clean.describe().round(2), width="stretch")
-        st.markdown("**5 Baris Pertama Setelah StandardScaler**")
-        st.dataframe(X_scaled_df.head().round(4), width="stretch")
-    with p2:
-        st.markdown("**Sebaran Data Sebelum Clustering (`calories` vs `proteins`)**")
-        fig_raw, ax = plt.subplots(figsize=(7, 5))
-        ax.scatter(X_clean["calories"], X_clean["proteins"], alpha=0.65, s=30, color=PALETTE[0])
-        ax.set_xlabel("calories")
-        ax.set_ylabel("proteins")
-        ax.set_title("Data Makanan Sebelum Clustering")
-        sns.despine(ax=ax)
-        plt.tight_layout()
-        st.pyplot(fig_raw)
-        plt.close(fig_raw)
-        st.caption(
-            "Scatter plot menampilkan dua dari empat fitur untuk memudahkan visualisasi. "
-            "Proses clustering DBSCAN tetap menggunakan seluruh 4 fitur terstandarisasi."
-        )
+with tab_hasil:
+    st.subheader(f"Peta Hasil Pengelompokan (eps = {active_eps:.2f}, min_samples = {active_ms})")
+    st.caption("Titik berwarna adalah anggota kelompok, sedangkan tanda silang (×) adalah makanan unik (Noise -1).")
 
-# ---------------------------------------------------------
-# TAB 2: K-Distance Plot & Eksplorasi Interaktif
-# ---------------------------------------------------------
-with tab_kdist:
-    st.subheader(f"K-Distance Plot (`min_samples = {min_samples_slider}`)")
-    k_distances = compute_k_distances(X_scaled, min_samples_slider)
-
-    kd1, kd2 = st.columns(2)
-    with kd1:
-        fig_kd, ax = plt.subplots(figsize=(7.5, 4.8))
-        ax.plot(k_distances, linewidth=2.2, color=PALETTE[1], label=f"Jarak ke tetangga ke-{min_samples_slider}")
-        ax.axhline(
-            y=eps_slider,
-            color="#E11D48",
-            linestyle="--",
-            linewidth=1.8,
-            label=f"eps slider = {eps_slider:.2f}",
-        )
-        ax.set_xlabel("Data yang Diurutkan")
-        ax.set_ylabel(f"Jarak ke Tetangga ke-{min_samples_slider}")
-        ax.set_title("K-Distance Plot untuk Menentukan Kandidat eps")
-        ax.legend()
-        sns.despine(ax=ax)
-        plt.tight_layout()
-        st.pyplot(fig_kd)
-        plt.close(fig_kd)
-
-    with kd2:
-        fig_sl, ax = plt.subplots(figsize=(7.5, 4.8))
-        for idx, lbl in enumerate(np.unique(slider_labels)):
-            mask = slider_labels == lbl
-            if lbl == -1:
-                ax.scatter(
-                    X_scaled[mask, 0],
-                    X_scaled[mask, 1],
-                    marker="x",
-                    s=45,
-                    color="#0F172A",
-                    alpha=0.6,
-                    label="Noise (-1)",
-                )
-            else:
-                ax.scatter(
-                    X_scaled[mask, 0],
-                    X_scaled[mask, 1],
-                    s=34,
-                    alpha=0.8,
-                    color=PALETTE[int(lbl) % len(PALETTE)],
-                    label=f"Cluster {lbl}",
-                )
-        ax.set_xlabel("calories (scaled)")
-        ax.set_ylabel("proteins (scaled)")
-        ax.set_title(
-            f"DBSCAN Slider: eps={eps_slider:.2f}, min_samples={min_samples_slider}\n"
-            f"Cluster={slider_metrics['Jumlah Cluster']}, Noise={slider_metrics['Jumlah Noise']}"
-        )
-        if len(np.unique(slider_labels)) <= 12:
-            ax.legend(fontsize=8, ncol=2)
-        sns.despine(ax=ax)
-        plt.tight_layout()
-        st.pyplot(fig_sl)
-        plt.close(fig_sl)
-
-    st.divider()
-    st.subheader(f"Eksperimen Pengaruh Nilai `eps` (`min_samples = {min_samples_slider}`)")
-    eps_candidates = [0.15, 0.30, 0.50]
-    fig_eps, axes = plt.subplots(1, 3, figsize=(16, 4.5))
-    for ax, eps_val in zip(axes, eps_candidates):
-        lbls, met = run_dbscan_cached(X_scaled, eps_val, min_samples_slider)
-        ax.scatter(X_scaled[:, 0], X_scaled[:, 1], c=lbls, cmap="tab20", s=26, alpha=0.82)
-        ax.set_title(f"eps={eps_val}\nCluster={met['Jumlah Cluster']}, Noise={met['Jumlah Noise']}")
-        ax.set_xlabel("calories (scaled)")
-        ax.set_ylabel("proteins (scaled)")
-        sns.despine(ax=ax)
-    plt.tight_layout()
-    st.pyplot(fig_eps)
-    plt.close(fig_eps)
-
-# ---------------------------------------------------------
-# TAB 3: Evaluasi & HPO (Manual Tuning vs Grid Search vs Random Search)
-# ---------------------------------------------------------
-with tab_hpo:
-    st.subheader("Perbandingan Manual Tuning vs Grid Search vs Random Search")
-    st.write(
-        f"Search space: `eps = {PARAM_SPACE['eps']}` dan `min_samples = {PARAM_SPACE['min_samples']}` "
-        f"(total **21 kombinasi**). Random Search mengambil **{N_ITER_RANDOM} kombinasi acak** (`random_state=42`). "
-        f"Objective utama pemeringkatan: **{rank_col} tertinggi**."
-    )
-
-    comp_df = pd.DataFrame(
-        [
-            {
-                "Metode": "Manual Tuning",
-                "Kombinasi Dievaluasi": len(hpo["manual_df"]),
-                "eps": best_manual["eps"],
-                "min_samples": int(best_manual["min_samples"]),
-                "Jumlah Cluster": int(best_manual["Jumlah Cluster"]),
-                "% Noise": best_manual["% Noise"],
-                "Silhouette": best_manual["Silhouette"],
-                "DBI": best_manual["DBI"],
-                "CHI": best_manual["CHI"],
-                "DBCV": best_manual["DBCV"],
-                "Waktu (detik)": hpo["manual_time"],
-            },
-            {
-                "Metode": "Grid Search (HPO)",
-                "Kombinasi Dievaluasi": len(hpo["grid_df"]),
-                "eps": best_grid["eps"],
-                "min_samples": int(best_grid["min_samples"]),
-                "Jumlah Cluster": int(best_grid["Jumlah Cluster"]),
-                "% Noise": best_grid["% Noise"],
-                "Silhouette": best_grid["Silhouette"],
-                "DBI": best_grid["DBI"],
-                "CHI": best_grid["CHI"],
-                "DBCV": best_grid["DBCV"],
-                "Waktu (detik)": hpo["grid_time"],
-            },
-            {
-                "Metode": "Random Search (HPO)",
-                "Kombinasi Dievaluasi": len(hpo["random_df"]),
-                "eps": best_random["eps"],
-                "min_samples": int(best_random["min_samples"]),
-                "Jumlah Cluster": int(best_random["Jumlah Cluster"]),
-                "% Noise": best_random["% Noise"],
-                "Silhouette": best_random["Silhouette"],
-                "DBI": best_random["DBI"],
-                "CHI": best_random["CHI"],
-                "DBCV": best_random["DBCV"],
-                "Waktu (detik)": hpo["random_time"],
-            },
-        ]
-    )
-    st.dataframe(comp_df.round(3), width="stretch", hide_index=True)
-
-    st.markdown("### Grafik Metrik Evaluasi pada Berbagai Parameter")
-    manual_df = hpo["manual_df"]
-    plot_metrics = [
-        ("Silhouette", "Silhouette Score (↑)"),
-        ("DBI", "Davies-Bouldin Index (↓)"),
-        ("CHI", "Calinski-Harabasz Index (↑)"),
-        ("DBCV", "DBCV (↑)"),
-        ("% Noise", "Persentase Noise (%)"),
-    ]
-    fig_m, axes = plt.subplots(2, 3, figsize=(16, 8.5))
-    axes_flat = axes.flatten()
-    for ax, (col_name, title) in zip(axes_flat, plot_metrics):
-        for idx, ms in enumerate(PARAM_SPACE["min_samples"]):
-            sub = manual_df[manual_df["min_samples"] == ms]
-            ax.plot(sub["eps"], sub[col_name], marker="o", linewidth=2, color=PALETTE[idx], label=f"min_samples={ms}")
-        ax.set_xlabel("eps")
-        ax.set_ylabel(col_name)
-        ax.set_title(title)
-        ax.legend(fontsize=8.5)
-        sns.despine(ax=ax)
-    axes_flat[-1].axis("off")
-    plt.tight_layout()
-    st.pyplot(fig_m)
-    plt.close(fig_m)
-
-    st.divider()
-    g_col, r_col = st.columns(2)
-    with g_col:
-        st.markdown(f"**Hasil Grid Search (21 Kombinasi — Diurutkan berdasarkan {rank_col})**")
-        st.dataframe(hpo["grid_ranked"].round(3), width="stretch", hide_index=True)
-
-        grid_valid = hpo["grid_ranked"].dropna(subset=[rank_col]).copy()
-        if not grid_valid.empty:
-            grid_valid["Kombinasi"] = (
-                "eps=" + grid_valid["eps"].astype(str) + ", min=" + grid_valid["min_samples"].astype(int).astype(str)
-            )
-            fig_gbar, ax = plt.subplots(figsize=(8, 6))
-            ax.barh(grid_valid["Kombinasi"][::-1], grid_valid[rank_col][::-1], color=PALETTE[0])
-            ax.set_xlabel(rank_col)
-            ax.set_ylabel("Kombinasi Hyperparameter")
-            ax.set_title(f"Hasil Grid Search DBSCAN — Objective: {rank_col}")
-            sns.despine(ax=ax)
-            plt.tight_layout()
-            st.pyplot(fig_gbar)
-            plt.close(fig_gbar)
-
-    with r_col:
-        st.markdown(f"**Hasil Random Search ({N_ITER_RANDOM} Kombinasi Acak)**")
-        st.dataframe(hpo["random_ranked"].round(3), width="stretch", hide_index=True)
-
-# ---------------------------------------------------------
-# TAB 4: Visualisasi Hasil Final (termasuk Noise -1)
-# ---------------------------------------------------------
-with tab_final:
-    st.subheader(
-        f"Visualisasi Hasil Final DBSCAN — {final_source} "
-        f"(`eps={final_eps:.2f}`, `min_samples={final_ms}`)"
-    )
-
-    f1, f2, f3, f4, f5, f6 = st.columns(6)
-    f1.metric("Jumlah Cluster", final_metrics["Jumlah Cluster"])
-    f2.metric("Jumlah Noise (-1)", final_metrics["Jumlah Noise"])
-    f3.metric("% Noise", f"{final_metrics['% Noise']:.2f}%")
-    f4.metric("Silhouette ↑", fmt_metric(final_metrics["Silhouette"]))
-    f5.metric("DBI ↓", fmt_metric(final_metrics["DBI"]))
-    f6.metric("DBCV ↑", fmt_metric(final_metrics["DBCV"]))
-
-    fig_fin, ax = plt.subplots(figsize=(9.5, 6.2))
-    unique_labels = np.unique(final_labels)
+    fig_fin, ax = plt.subplots(figsize=(9.5, 5.2))
+    unique_labels = np.unique(active_labels)
     for label in unique_labels:
-        mask = final_labels == label
+        mask = active_labels == label
         if label == -1:
             ax.scatter(
                 X_scaled[mask, 0],
                 X_scaled[mask, 1],
                 marker="x",
-                s=55,
-                color="#0F172A",
-                alpha=0.72,
-                label="Noise (-1)",
+                s=48,
+                color="#374151",
+                alpha=0.65,
+                label="Makanan Unik / Noise (-1)",
             )
         else:
             ax.scatter(
                 X_scaled[mask, 0],
                 X_scaled[mask, 1],
-                s=46,
-                alpha=0.82,
+                s=40,
+                alpha=0.8,
                 color=PALETTE[int(label) % len(PALETTE)],
                 label=f"Cluster {label}",
             )
-    ax.set_xlabel("calories (scaled)")
-    ax.set_ylabel("proteins (scaled)")
-    ax.set_title(f"Hasil Final DBSCAN Makanan (eps={final_eps:.2f}, min_samples={final_ms})")
-    if len(unique_labels) <= 15:
-        ax.legend(ncol=2, fontsize=9)
+    ax.set_xlabel("Kalori (skala standar)")
+    ax.set_ylabel("Protein (skala standar)")
+    ax.set_title("Sebaran Kelompok Makanan & Noise (DBSCAN)")
+    if len(unique_labels) <= 12:
+        ax.legend(ncol=2, fontsize=9, frameon=True)
     sns.despine(ax=ax)
     plt.tight_layout()
     st.pyplot(fig_fin)
     plt.close(fig_fin)
 
-    st.caption(
-        "Warna menunjukkan masing-masing cluster hasil DBSCAN, sedangkan tanda silang (`x`) menunjukkan "
-        "data **Noise (`-1`)** yang berada di area kepadatan rendah. Noise tidak otomatis berarti data salah."
-    )
-
-# ---------------------------------------------------------
-# TAB 5: Profil Cluster (Tabel + Bar Chart Tanpa Noise) & Daftar Makanan
-# ---------------------------------------------------------
-with tab_profile:
-    st.subheader(f"Profil Rata-Rata Nutrisi per Cluster (`eps={final_eps:.2f}`, `min_samples={final_ms}`)")
-
+    st.divider()
+    st.subheader("Rata-rata Kandungan Gizi Tiap Kelompok")
     df_final = df[["name"] + FEATURES].copy()
-    df_final["Cluster"] = final_labels
-
+    df_final["Cluster"] = active_labels
     cluster_profile = df_final.groupby("Cluster")[FEATURES].mean().round(2)
-    cluster_profile["Jumlah Data"] = df_final.groupby("Cluster").size()
+    cluster_profile["Jumlah Makanan"] = df_final.groupby("Cluster").size()
 
-    st.markdown("**Tabel Profil Seluruh Label (termasuk Noise `-1`)**")
-    st.dataframe(cluster_profile, width="stretch")
+    st.dataframe(cluster_profile.rename(columns=FEATURE_LABELS), width="stretch")
 
     profile_no_noise = cluster_profile.drop(index=-1, errors="ignore")
-
-    st.markdown("**Tabel & Grafik Batang Profil Cluster Tanpa Noise**")
-    if profile_no_noise.empty:
-        st.warning("Tidak ada cluster non-noise yang terbentuk pada kombinasi parameter ini.")
-    else:
-        st.dataframe(profile_no_noise, width="stretch")
-
-        fig_bar, ax = plt.subplots(figsize=(10.5, 5))
-        profile_no_noise[FEATURES].plot(kind="bar", ax=ax, color=PALETTE[:4])
-        ax.set_xlabel("Cluster (Tanpa Noise)")
-        ax.set_ylabel("Rata-rata Nilai Nutrisi")
-        ax.set_title("Profil Rata-Rata Nutrisi Setiap Cluster (Tanpa Noise)")
-        ax.set_xticklabels(profile_no_noise.index, rotation=0)
+    if not profile_no_noise.empty:
+        st.markdown("**Perbandingan Rata-rata Gizi Antar Kelompok (Tanpa Noise)**")
+        fig_bar, ax = plt.subplots(figsize=(9.5, 4.4))
+        profile_no_noise[FEATURES].rename(columns=FEATURE_LABELS).plot(kind="bar", ax=ax, color=PALETTE[:4])
+        ax.set_xlabel("Kelompok (Tanpa Noise)")
+        ax.set_ylabel("Rata-rata Nilai Gizi")
+        ax.set_xticklabels([f"Cluster {i}" for i in profile_no_noise.index], rotation=0)
         sns.despine(ax=ax)
         plt.tight_layout()
         st.pyplot(fig_bar)
         plt.close(fig_bar)
 
-    st.divider()
-    st.subheader("Daftar Makanan Berdasarkan Cluster")
+# ---------------------------------------------------------
+# TAB 2: Daftar Makanan & Noise
+# ---------------------------------------------------------
+with tab_daftar:
+    st.subheader("Telusuri Makanan per Kelompok atau Noise (-1)")
     cf1, cf2 = st.columns([1, 2])
-    with cf1:
-        label_options = ["Semua"] + [
-            "Noise (-1)" if lbl == -1 else f"Cluster {lbl}"
-            for lbl in sorted(df_final["Cluster"].unique())
-        ]
-        chosen_lbl = st.selectbox("Filter Label", options=label_options, index=0)
-    with cf2:
-        q_food = st.text_input("Cari nama makanan:", placeholder="Contoh: abon, nasi, minyak, tahu...")
+    label_options = ["Semua"] + [
+        "Noise (-1) — Makanan Unik" if lbl == -1 else f"Cluster {lbl}"
+        for lbl in sorted(df_final["Cluster"].unique())
+    ]
+    chosen_lbl = cf1.selectbox("Filter Kelompok", options=label_options, index=0)
+    q_food = cf2.text_input("Cari nama makanan:", placeholder="Contoh: minyak, kacang, abon, nasi...")
 
     shown = df_final.sort_values(by=["Cluster", "name"]).copy()
-    if chosen_lbl == "Noise (-1)":
+    if chosen_lbl.startswith("Noise"):
         shown = shown[shown["Cluster"] == -1]
     elif chosen_lbl != "Semua":
         cid = int(chosen_lbl.replace("Cluster ", ""))
         shown = shown[shown["Cluster"] == cid]
-
     if q_food:
         shown = shown[shown["name"].astype(str).str.contains(q_food, case=False, na=False)]
 
-    st.write(f"Menampilkan **{len(shown)}** data:")
+    shown = shown.rename(columns={"name": "Nama Makanan", **FEATURE_LABELS})
+    st.caption(f"Menampilkan {len(shown)} makanan:")
     st.dataframe(shown, width="stretch", hide_index=True)
+
+# ---------------------------------------------------------
+# TAB 3: Hyperparameter Optimization (Manual vs Grid vs Random)
+# ---------------------------------------------------------
+with tab_hpo:
+    st.subheader("Perbandingan Pencarian Parameter: Manual vs Grid Search vs Random Search")
+    st.caption(
+        "Grid Search mencoba seluruh 21 kombinasi parameter secara menyeluruh, sedangkan Random Search "
+        "hanya menguji 8 kombinasi acak agar lebih cepat."
+    )
+
+    comp_df = pd.DataFrame(
+        [
+            {
+                "Metode Pencarian": "Manual Tuning",
+                "Kombinasi Diuji": len(hpo["manual_df"]),
+                "eps Terbaik": best_manual["eps"],
+                "min_samples Terbaik": int(best_manual["min_samples"]),
+                "Cluster": int(best_manual["Jumlah Cluster"]),
+                "% Noise": best_manual["% Noise"],
+                "Silhouette": best_manual["Silhouette"],
+                "DBI": best_manual["DBI"],
+                "DBCV": best_manual["DBCV"],
+                "Waktu (dtk)": hpo["manual_time"],
+            },
+            {
+                "Metode Pencarian": "Grid Search",
+                "Kombinasi Diuji": len(hpo["grid_df"]),
+                "eps Terbaik": best_grid["eps"],
+                "min_samples Terbaik": int(best_grid["min_samples"]),
+                "Cluster": int(best_grid["Jumlah Cluster"]),
+                "% Noise": best_grid["% Noise"],
+                "Silhouette": best_grid["Silhouette"],
+                "DBI": best_grid["DBI"],
+                "DBCV": best_grid["DBCV"],
+                "Waktu (dtk)": hpo["grid_time"],
+            },
+            {
+                "Metode Pencarian": "Random Search",
+                "Kombinasi Diuji": len(hpo["random_df"]),
+                "eps Terbaik": best_random["eps"],
+                "min_samples Terbaik": int(best_random["min_samples"]),
+                "Cluster": int(best_random["Jumlah Cluster"]),
+                "% Noise": best_random["% Noise"],
+                "Silhouette": best_random["Silhouette"],
+                "DBI": best_random["DBI"],
+                "DBCV": best_random["DBCV"],
+                "Waktu (dtk)": hpo["random_time"],
+            },
+        ]
+    )
+    st.dataframe(comp_df.round(3), width="stretch", hide_index=True)
+
+    with st.expander("Lihat Grafik Tren Metrik & Tabel Lengkap 21 Kombinasi Grid Search"):
+        manual_df = hpo["manual_df"]
+        fig_m, axes = plt.subplots(1, 3, figsize=(15, 4.2))
+        for ax, (col_name, title) in zip(
+            axes,
+            [("Silhouette", "Silhouette (↑)"), ("DBCV", "DBCV (↑)"), ("% Noise", "Persentase Noise (%)")],
+        ):
+            for idx, ms in enumerate(PARAM_SPACE["min_samples"]):
+                sub = manual_df[manual_df["min_samples"] == ms]
+                ax.plot(sub["eps"], sub[col_name], marker="o", color=PALETTE[idx], label=f"min={ms}")
+            ax.set_xlabel("eps")
+            ax.set_title(title)
+            ax.legend(fontsize=8)
+            sns.despine(ax=ax)
+        plt.tight_layout()
+        st.pyplot(fig_m)
+        plt.close(fig_m)
+
+        st.markdown("**Seluruh Hasil Grid Search (21 Kombinasi)**")
+        st.dataframe(hpo["grid_ranked"].round(3), width="stretch", hide_index=True)
+
+# ---------------------------------------------------------
+# TAB 4: K-Distance & Data Awal
+# ---------------------------------------------------------
+with tab_kdist:
+    st.subheader(f"Grafik K-Distance (min_samples = {active_ms})")
+    st.caption(
+        "Grafik ini membantu memilih nilai `eps`: carilah bagian kurva yang mulai naik tajam (siku). "
+        "Garis merah menunjukkan nilai `eps` yang sedang aktif."
+    )
+    k_distances = compute_k_distances(X_scaled, active_ms)
+    fig_kd, ax = plt.subplots(figsize=(9, 4.3))
+    ax.plot(k_distances, linewidth=2, color=PALETTE[1], label=f"Jarak tetangga ke-{active_ms}")
+    ax.axhline(y=active_eps, color="#E11D48", linestyle="--", label=f"eps aktif = {active_eps:.2f}")
+    ax.set_xlabel("Urutan Makanan")
+    ax.set_ylabel("Jarak")
+    ax.set_title("K-Distance Plot")
+    ax.legend()
+    sns.despine(ax=ax)
+    plt.tight_layout()
+    st.pyplot(fig_kd)
+    plt.close(fig_kd)
+
+    with st.expander("Lihat Contoh Data Setelah StandardScaler"):
+        st.dataframe(X_scaled_df.head().round(4), width="stretch")
 
 render_footer()
